@@ -601,6 +601,11 @@ fn wheel_accumulates_per_pane_and_animates_real_offsets() {
     );
     assert!(barrier.wheel.started_at(source).is_none());
     (0..3).for_each(|_| wheel_at(&mut doc, source, BlitzWheelDelta::Lines(0., -1.)));
+    wheel_at(&mut doc, source, BlitzWheelDelta::Pixels(0., 0.));
+    assert!(
+        barrier.wheel.started_at(source).is_some(),
+        "a zero-delta packet is a no-op"
+    );
     wheel_at(&mut doc, rail, BlitzWheelDelta::Lines(0., -1.));
     assert_eq!((read().source.y, read().preview.y), (0., 0.));
 
@@ -687,6 +692,7 @@ fn wheel_boost_follows_the_pane_from_content_to_rail() {
     };
     wheel_at(&mut doc, source, BlitzWheelDelta::Lines(0., -1.));
     let first = barrier.wheel.started_at(source).expect("first step");
+    wheel_at(&mut doc, source_rail, BlitzWheelDelta::Pixels(0., 0.));
     wheel_at(&mut doc, source_rail, BlitzWheelDelta::Lines(0., -1.));
     let second = barrier.wheel.started_at(source).expect("second step");
     wheel_at(&mut doc, preview_rail, BlitzWheelDelta::Lines(0., -1.));

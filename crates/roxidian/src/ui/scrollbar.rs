@@ -38,15 +38,17 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     let animate_wheel = {
         let barrier = barrier.clone();
         move |event: &WheelEvent| {
+            let delta = event.delta();
+            if delta.is_zero() {
+                return true;
+            }
             let handle = handle.peek();
             let Some(node) = handle.as_ref() else {
                 return false;
             };
             if !*dragging.peek()
                 && event.held_buttons().is_empty()
-                && barrier
-                    .wheel
-                    .queue(node, event.delta(), Instant::now(), measure)
+                && barrier.wheel.queue(node, delta, Instant::now(), measure)
             {
                 return true;
             }

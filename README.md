@@ -78,7 +78,8 @@ Markdown fills the reader with 5vw horizontal padding. Dark mode adds SynthWave 
 folders use italic cyan labels. Their ancestor chain stays visible when the tree scrolls.
 Markdown filenames use violet; file types have embedded SVG icons. AGENTS.md and
 SKILL.md use a bold animated neon gradient. Vertical wheel steps in the reader
-build speed and brake smoothly, including over the scrollbar rail. The base
+build speed and brake smoothly, including over the scrollbar rail. The animation
+matches the current speed at each new target and adapts to the wheel cadence. The base
 distance is 4× the native baseline, and quick steps in one direction grow up to
 twice that distance. Launch with `rox --no-wheel-boost` for smooth motion with a
 fixed step.
