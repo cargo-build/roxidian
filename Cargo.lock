@@ -4223,7 +4223,7 @@ dependencies = [
 
 [[package]]
 name = "roxidian"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4244,6 +4244,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
  "two-face",
+ "unicode-segmentation",
  "url",
  "webbrowser",
 ]

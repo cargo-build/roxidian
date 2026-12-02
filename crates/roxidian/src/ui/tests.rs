@@ -319,6 +319,73 @@ fn selection_copy_uses_selected_text_instead_of_the_whole_source() {
 }
 
 #[test]
+fn double_click_selects_and_copies_a_word_in_preview_and_source() -> anyhow::Result<()> {
+    use blitz_traits::events::{PointerCoords, UiEvent};
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("words.md");
+    std::fs::write(&file, "привет, второй.\n")?;
+    let document = Arc::new(Document::load(&file)?);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            for (mode, selector) in [(Mode::Preview, ".preview p"), (Mode::Source, ".source")] {
+                let Harness {
+                    mut doc,
+                    mut state,
+                    barrier,
+                } = harness();
+                doc.vdom.in_scope(ScopeId::APP, || {
+                    let mut state = state.write();
+                    state.mode = mode;
+                    state.document = Some(document.clone());
+                });
+                doc.poll(None);
+                barrier.flush();
+                let pointer = {
+                    let inner = doc.inner.borrow();
+                    let id = inner
+                        .query_selector(selector)
+                        .expect("selector")
+                        .expect("text");
+                    let node = inner.get_node(id).expect("reader text node");
+                    let position = node.absolute_position(0., 0.);
+                    let padding = node.final_layout().padding;
+                    let x = position.x + padding.left + 8.;
+                    let y = position.y + padding.top + 10.;
+                    assert!(inner.hit(x, y).is_some_and(|hit| hit.is_text));
+                    let mut pointer = node.synthetic_click_event_data(Default::default());
+                    pointer.coords = PointerCoords {
+                        page_x: x,
+                        page_y: y,
+                        client_x: x,
+                        client_y: y,
+                        screen_x: x,
+                        screen_y: y,
+                    };
+                    pointer
+                };
+                let mut click = || {
+                    doc.handle_ui_event(UiEvent::PointerDown(pointer.clone()));
+                    doc.handle_ui_event(UiEvent::PointerUp(pointer.clone()));
+                };
+                click();
+                assert_eq!(barrier.selected_text(), None, "{selector} single click");
+                click();
+                assert_eq!(
+                    barrier.selected_text().as_deref(),
+                    Some("привет"),
+                    "{selector} double click"
+                );
+                doc.vdom
+                    .in_scope(ScopeId::APP, || copy_shortcut(state, &barrier, false));
+                clipboard_receipt(&mut doc, "привет").await;
+            }
+        });
+    Ok(())
+}
+
+#[test]
 fn reader_hit_test_during_mode_changes() {
     let Harness {
         mut doc,
@@ -491,7 +558,39 @@ fn pane_geometry_changes_without_changing_document_padding() {
 }
 
 #[test]
-fn accelerated_wheel_uses_the_requested_multiplier() {
+fn wheel_acceleration_follows_line_cadence() {
+    use dioxus::html::geometry::WheelDelta;
+    use std::time::{Duration, Instant};
+    let barrier = crate::native::LayoutBarrier::default();
+    let start = Instant::now();
+    let sample =
+        |millis, delta| barrier.wheel_multiplier(delta, start + Duration::from_millis(millis));
+    let down = WheelDelta::lines(0., -1., 0.);
+    let up = WheelDelta::lines(0., 1., 0.);
+    assert_eq!(sample(0, down), 1.);
+    assert_eq!(sample(120, down), 1.);
+    assert!((sample(195, down) - 2.5).abs() < 1e-9);
+    assert_eq!(sample(225, down), 4.);
+    assert_eq!(sample(235, down), 4.);
+    assert_eq!(sample(245, up), 1., "direction change");
+    let fractional = WheelDelta::lines(0., 0.125, 0.);
+    assert_eq!(
+        sample(265, fractional),
+        1.,
+        "small steps at high event frequency"
+    );
+    assert_eq!(sample(385, up), 1., "pause");
+    assert_eq!(
+        sample(445, WheelDelta::lines(0., 2., 0.)),
+        4.,
+        "batched steps"
+    );
+    assert_eq!(sample(455, WheelDelta::pixels(0., 20., 0.)), 1.);
+    assert_eq!(sample(465, up), 1., "new line gesture after pixel input");
+}
+
+#[test]
+fn content_wheel_starts_at_native_speed_and_preserves_pixel_distance() {
     use blitz_traits::events::{BlitzWheelDelta, BlitzWheelEvent, UiEvent};
     let Harness {
         mut doc,
@@ -526,25 +625,30 @@ fn accelerated_wheel_uses_the_requested_multiplier() {
         .expect("source node")
         .synthetic_click_event_data(Default::default());
     doc.handle_ui_event(UiEvent::PointerMove(pointer.clone()));
-    barrier.accelerate_wheel(&dioxus_native::winit::event::MouseScrollDelta::PixelDelta(
-        dioxus_native::winit::dpi::PhysicalPosition::new(0., -50.),
-    ));
-    doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
-        delta: BlitzWheelDelta::Pixels(0., -50.),
-        coords: pointer.coords,
-        buttons: Default::default(),
-        mods: Default::default(),
-        element: Default::default(),
-    }));
-    assert_eq!(
-        doc.inner
-            .borrow()
-            .get_node(source)
-            .expect("source node")
-            .scroll_offset()
-            .y,
-        200.
-    );
+    [
+        (BlitzWheelDelta::Lines(0., -1.), 20.),
+        (BlitzWheelDelta::Pixels(0., -50.), 70.),
+        (BlitzWheelDelta::Pixels(0., -50.), 120.),
+    ]
+    .into_iter()
+    .for_each(|(delta, offset)| {
+        doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
+            delta,
+            coords: pointer.coords,
+            buttons: Default::default(),
+            mods: Default::default(),
+            element: Default::default(),
+        }));
+        assert_eq!(
+            doc.inner
+                .borrow()
+                .get_node(source)
+                .expect("source node")
+                .scroll_offset()
+                .y,
+            offset
+        );
+    });
 }
 
 #[test]
@@ -645,8 +749,9 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                     "release ends dragging"
                 );
                 doc.handle_ui_event(UiEvent::PointerUp(pointer.clone()));
+                barrier.reset_wheel();
                 doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
-                    delta: BlitzWheelDelta::Pixels(0., -50.),
+                    delta: BlitzWheelDelta::Lines(0., -1.),
                     coords: pointer.coords,
                     buttons: Default::default(),
                     mods: Default::default(),
@@ -656,8 +761,8 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                 let node = inner.get_node(content).expect("content");
                 assert_eq!(
                     node.scroll_offset().y,
-                    (offset + 200.).min(f64::from(node.final_layout().scroll_height())),
-                    "wheel still works over the rail"
+                    (offset + 20.).min(f64::from(node.final_layout().scroll_height())),
+                    "the first wheel step over the {mode:?} rail uses native speed"
                 );
             });
         });

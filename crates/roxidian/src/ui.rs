@@ -624,6 +624,7 @@ fn app() -> Element {
                 }
             }
             WindowEvent::PointerLeft { .. } => {
+                barrier.reset_wheel();
                 if state.peek().pointer.is_some() {
                     state.write().pointer = None;
                 }
@@ -649,11 +650,11 @@ fn app() -> Element {
                 barrier.flush();
             }
             WindowEvent::PointerEntered { .. } => barrier.flush(),
-            WindowEvent::Focused(false) => barrier.end_scrollbar_drag(),
-            WindowEvent::MouseWheel { delta, .. } => {
-                barrier.flush();
-                barrier.accelerate_wheel(delta);
+            WindowEvent::Focused(false) => {
+                barrier.end_scrollbar_drag();
+                barrier.reset_wheel();
             }
+            WindowEvent::MouseWheel { .. } => barrier.flush(),
             WindowEvent::ModifiersChanged(changed) => modifiers.set(changed.state()),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if modifiers.get().control_key()
@@ -720,6 +721,7 @@ fn app() -> Element {
 #[component]
 fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>) -> Element {
     let barrier = crate::native::use_layout_barrier();
+    let mounted_barrier = barrier.clone();
     let snapshot = state.read();
     let document = snapshot.document.clone();
     let root = snapshot.root.display().to_string();
@@ -736,7 +738,8 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
                 use dioxus::html::input_data::keyboard_types::Code;
                 if event.modifiers().ctrl() && matches!(event.code(), Code::KeyC | Code::KeyA | Code::KeyL) { event.prevent_default(); }
             },
-            onmounted: move |event| barrier.mount(event),
+            onmounted: move |event| mounted_barrier.mount(event),
+            onwheel: move |event| barrier.accelerate_wheel(event.delta(), std::time::Instant::now()),
             onclick: move |_| {if state.peek().menu.is_some() {state.write().menu=None;}},
             header { class: "toolbar",
                 button { class:"workspace-toggle", title: "Toggle workspace (Ctrl+B)", aria_label: "Toggle workspace", aria_expanded: snapshot.layout.sidebar_visible,

@@ -1,8 +1,9 @@
 //! Hover rails expose scrolling before Blitz's wheel-triggered scrollbar appears.
 
-use crate::native::{ScrollMetrics, WHEEL_LINE_PIXELS, WHEEL_MULTIPLIER, use_layout_barrier};
+use crate::native::{ScrollMetrics, WHEEL_LINE_PIXELS, use_layout_barrier};
 use dioxus::prelude::*;
 use dioxus_native::NodeHandle;
+use std::time::Instant;
 
 #[component]
 pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Element {
@@ -27,6 +28,8 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
         }
     };
     let cleanup = barrier.clone();
+    let word_selection = barrier.clone();
+    let wheel = barrier.clone();
     use_drop(move || {
         if let Some(node) = handle.peek().as_ref() {
             cleanup.cancel_scrollbar_drag(node);
@@ -39,6 +42,7 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     };
     rsx! {
         div { class: "document-pane", style,
+            ondoubleclick: move |event| word_selection.select_word_at_pointer(event.page_coordinates()),
             if source {
                 pre { class: "source", tabindex: "0", aria_label: "Readonly source",
                     onmounted: mounted, onscroll: move |_| sync.call(*dragging.peek()), {children} }
@@ -51,12 +55,13 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
                 onpointermove: move |_| sync.call(*dragging.peek()),
                 onwheel: move |event| {
                     event.prevent_default();
+                    event.stop_propagation();
                     let delta = event.delta();
                     let scale = match delta {
                         dioxus::html::geometry::WheelDelta::Lines(_) => WHEEL_LINE_PIXELS,
                         dioxus::html::geometry::WheelDelta::Pages(_) => metrics.peek().viewport,
                         _ => 1.,
-                    } * WHEEL_MULTIPLIER;
+                    } * wheel.wheel_multiplier(delta, Instant::now());
                     let delta = delta.strip_units();
                     let node = handle.read().clone();
                     if let Some(node) = node {

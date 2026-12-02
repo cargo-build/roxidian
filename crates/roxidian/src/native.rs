@@ -1,15 +1,21 @@
 //! Synchronize Blitz layout before pointer hit-testing after Dioxus mutations.
 
-use dioxus::prelude::*;
+use dioxus::{
+    html::geometry::{LinesVector, PagePoint, WheelDelta},
+    prelude::*,
+};
 use dioxus_native::NodeHandle;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
-pub const WHEEL_MULTIPLIER: f64 = 4.;
 pub const WHEEL_LINE_PIXELS: f64 = 20.;
+const WHEEL_MAX_MULTIPLIER: f64 = 4.;
+const WHEEL_PAUSE: Duration = Duration::from_millis(120);
+const WHEEL_FAST_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
@@ -66,6 +72,7 @@ struct ScrollbarDrag {
 pub struct LayoutBarrier {
     mounted: RefCell<Option<NodeHandle>>,
     scrollbar_drag: RefCell<Option<ScrollbarDrag>>,
+    last_wheel: Cell<Option<(Instant, LinesVector)>>,
     pending: Cell<bool>,
     started: Instant,
 }
@@ -75,6 +82,7 @@ impl Default for LayoutBarrier {
         Self {
             mounted: RefCell::new(None),
             scrollbar_drag: RefCell::new(None),
+            last_wheel: Cell::new(None),
             pending: Cell::new(true),
             started: Instant::now(),
         }
@@ -203,6 +211,54 @@ impl LayoutBarrier {
         word_at(inline_text(doc.get_node(id)?)?, offset).map(str::to_string)
     }
 
+    pub fn select_word_at_pointer(&self, point: PagePoint) {
+        self.flush();
+        let mounted = self.mounted.borrow();
+        let Some(handle) = mounted.as_ref() else {
+            return;
+        };
+        let mut doc = handle.doc_mut();
+        let Some(hit) = doc
+            .hit(point.x as f32, point.y as f32)
+            .filter(|hit| hit.is_text)
+        else {
+            return;
+        };
+        let Some(root) = doc
+            .get_node(hit.node_id)
+            .and_then(|node| node.inline_root_ancestor())
+        else {
+            return;
+        };
+        let Some(element) = root.element_data() else {
+            return;
+        };
+        if matches!(&*element.name.local, "button" | "input") {
+            return;
+        }
+        let Some(offset) = root.text_offset_at_point(hit.x, hit.y) else {
+            return;
+        };
+        let Some(layout) = element.inline_layout_data.as_ref() else {
+            return;
+        };
+        // A hit on the trailing half of a glyph may report the end of the word.
+        let range = layout
+            .text
+            .unicode_word_indices()
+            .take_while(|(start, _)| *start <= offset)
+            .filter_map(|(start, word)| {
+                let end = start + word.len();
+                (offset <= end).then_some(start..end)
+            })
+            .last();
+        if let Some(range) = range {
+            let id = root.id;
+            doc.set_text_selection(id, range.start, id, range.end);
+            doc.shell_provider.request_redraw();
+        }
+    }
+
     /// Trimmed text of the nearest block ancestor under the pointer.
     pub fn block_at_pointer(&self, x: f64, y: f64) -> Option<String> {
         self.flush();
@@ -318,26 +374,44 @@ impl LayoutBarrier {
         }
     }
 
-    /// Add the extra distance before Blitz applies its baseline wheel delta. @req DECL0001
-    pub fn accelerate_wheel(&self, delta: &dioxus_native::winit::event::MouseScrollDelta) {
-        use dioxus_native::winit::event::MouseScrollDelta;
-        let extra = WHEEL_MULTIPLIER - 1.;
-        let (x, y) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (
-                f64::from(*x) * WHEEL_LINE_PIXELS * extra,
-                f64::from(*y) * WHEEL_LINE_PIXELS * extra,
-            ),
-            MouseScrollDelta::PixelDelta(position) => (position.x * extra, position.y * extra),
-            _ => return,
+    pub fn reset_wheel(&self) {
+        self.last_wheel.set(None);
+    }
+
+    pub fn wheel_multiplier(&self, delta: WheelDelta, now: Instant) -> f64 {
+        let WheelDelta::Lines(lines) = delta else {
+            self.reset_wheel();
+            return 1.;
         };
+        let distance = lines.x.hypot(lines.y);
+        if distance == 0. || !distance.is_finite() {
+            return 1.;
+        }
+        let Some((then, previous)) = self.last_wheel.replace(Some((now, lines))) else {
+            return 1.;
+        };
+        let elapsed = now.saturating_duration_since(then);
+        if elapsed >= WHEEL_PAUSE || lines.dot(previous) <= 0. {
+            return 1.;
+        }
+        let seconds_per_line = elapsed.as_secs_f64() / distance;
+        let progress = ((WHEEL_PAUSE.as_secs_f64() - seconds_per_line)
+            / (WHEEL_PAUSE - WHEEL_FAST_INTERVAL).as_secs_f64())
+        .clamp(0., 1.);
+        1. + (WHEEL_MAX_MULTIPLIER - 1.) * progress
+    }
+
+    /// Add the extra distance before Blitz applies its baseline wheel delta. @req DECL0001
+    pub fn accelerate_wheel(&self, delta: WheelDelta, now: Instant) {
+        let extra = self.wheel_multiplier(delta, now) - 1.;
+        if extra == 0. {
+            return;
+        }
+        let delta = delta.strip_units() * (WHEEL_LINE_PIXELS * extra);
         if let Some(handle) = self.mounted.borrow().as_ref() {
             let mut doc = handle.doc_mut();
-            let target = match doc.get_hover_node_id() {
-                Some(id) => id,
-                None => doc.root_node().id,
-            };
-            if doc.scroll_node_by_has_changed(target, x, y, |_| {}) {
-                doc.shell_provider.request_redraw();
+            if let Some(target) = doc.get_hover_node_id() {
+                doc.scroll_node_by(target, delta.x, delta.y, |_| {});
             }
         }
     }
