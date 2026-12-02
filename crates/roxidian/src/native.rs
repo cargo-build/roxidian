@@ -1,6 +1,9 @@
 //! Synchronize Blitz layout before pointer hit-testing after Dioxus mutations.
 
-use dioxus::{html::geometry::PagePoint, prelude::*};
+use dioxus::{
+    html::geometry::{PagePoint, WheelDelta},
+    prelude::*,
+};
 use dioxus_native::NodeHandle;
 use std::{
     cell::{Cell, RefCell},
@@ -9,8 +12,8 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const WHEEL_MULTIPLIER: f64 = 4.;
-pub const WHEEL_LINE_PIXELS: f64 = 20.;
+pub(crate) mod wheel;
+use wheel::{WHEEL_MULTIPLIER, WheelAnimations, wheel_pixels};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
@@ -67,6 +70,7 @@ struct ScrollbarDrag {
 pub struct LayoutBarrier {
     mounted: RefCell<Option<NodeHandle>>,
     scrollbar_drag: RefCell<Option<ScrollbarDrag>>,
+    pub(crate) wheel: WheelAnimations,
     pending: Cell<bool>,
     started: Instant,
 }
@@ -76,6 +80,7 @@ impl Default for LayoutBarrier {
         Self {
             mounted: RefCell::new(None),
             scrollbar_drag: RefCell::new(None),
+            wheel: WheelAnimations::default(),
             pending: Cell::new(true),
             started: Instant::now(),
         }
@@ -83,8 +88,9 @@ impl Default for LayoutBarrier {
 }
 
 impl LayoutBarrier {
-    /// Keep scrolling in Blitz; only the hover rail is application-owned. @req DECL0001
+    /// Move the pane directly with its hover rail. @req DECL0001
     pub fn begin_scrollbar_drag(&self, handle: NodeHandle, y: f64, onchange: EventHandler<bool>) {
+        self.wheel.cancel(&handle);
         let Some(metrics) = ScrollMetrics::read(&handle) else {
             return;
         };
@@ -326,6 +332,7 @@ impl LayoutBarrier {
     /// Restore remembered pane offsets once the panes are laid out. @req DECL0003
     /// Returns false while the target content has no layout extent yet.
     pub fn restore_document_scroll(&self, scroll: DocumentScroll) -> bool {
+        self.wheel.clear();
         self.flush();
         let mounted = self.mounted.borrow();
         let Some(handle) = mounted.as_ref() else {
@@ -368,24 +375,16 @@ impl LayoutBarrier {
     }
 
     /// Add the extra distance before Blitz applies its baseline wheel delta. @req DECL0001
-    pub fn accelerate_wheel(&self, delta: &dioxus_native::winit::event::MouseScrollDelta) {
-        use dioxus_native::winit::event::MouseScrollDelta;
+    pub fn accelerate_wheel(&self, delta: WheelDelta) {
         let extra = WHEEL_MULTIPLIER - 1.;
-        let (x, y) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (
-                f64::from(*x) * WHEEL_LINE_PIXELS * extra,
-                f64::from(*y) * WHEEL_LINE_PIXELS * extra,
-            ),
-            MouseScrollDelta::PixelDelta(position) => (position.x * extra, position.y * extra),
-            _ => return,
-        };
+        let (x, y) = wheel_pixels(delta, 0.);
         if let Some(handle) = self.mounted.borrow().as_ref() {
             let mut doc = handle.doc_mut();
             let target = match doc.get_hover_node_id() {
                 Some(id) => id,
                 None => doc.root_node().id,
             };
-            if doc.scroll_node_by_has_changed(target, x, y, |_| {}) {
+            if doc.scroll_node_by_has_changed(target, x * extra, y * extra, |_| {}) {
                 doc.shell_provider.request_redraw();
             }
         }

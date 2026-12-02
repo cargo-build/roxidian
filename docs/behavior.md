@@ -43,6 +43,10 @@ Each newly opened Markdown file starts in Preview. Source and Split are explicit
 per-document choices. Changing workspace root resets sidebar scroll. Folder labels use
 italic cyan text. Sidebar and split boundaries resize by dragging. Markdown uses the
 available width with 5vw horizontal padding. Wheel scrolling is four times the native baseline.
+Vertical line steps move the reader pane smoothly in Preview, Source and Split,
+including on the pane's scrollbar rail. Repeated steps accumulate and each pane
+tracks its own position. Pixel-based and horizontal input and thumb drags
+move immediately.
 The dark theme adds SynthWave glow. Fenced code has syntax highlighting and copy/wrap
 controls. Shell commands (including ssh and pacman) are bold; positional arguments,
 flags, ENV names and their values use distinct styles. Commands are identified by shell

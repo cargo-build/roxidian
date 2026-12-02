@@ -1,8 +1,12 @@
 //! Hover rails expose scrolling before Blitz's wheel-triggered scrollbar appears.
 
-use crate::native::{ScrollMetrics, WHEEL_LINE_PIXELS, WHEEL_MULTIPLIER, use_layout_barrier};
+use crate::native::{
+    ScrollMetrics, use_layout_barrier,
+    wheel::{WHEEL_MULTIPLIER, wheel_pixels},
+};
 use dioxus::prelude::*;
 use dioxus_native::NodeHandle;
+use std::time::Instant;
 
 #[component]
 pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Element {
@@ -10,16 +14,19 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     let mut handle = use_signal(|| None::<NodeHandle>);
     let mut metrics = use_signal(ScrollMetrics::default);
     let mut dragging = use_signal(|| false);
-    let sync = EventHandler::new(move |active: bool| {
-        if *dragging.peek() != active {
-            dragging.set(active);
-        }
-        let current = handle.read().as_ref().and_then(ScrollMetrics::read);
+    let measure = use_callback(move |()| {
+        let current = handle.peek().as_ref().and_then(ScrollMetrics::read);
         if let Some(current) = current
             && *metrics.peek() != current
         {
             metrics.set(current);
         }
+    });
+    let sync = use_callback(move |active: bool| {
+        if *dragging.peek() != active {
+            dragging.set(active);
+        }
+        measure.call(());
     });
     let mounted = move |event: MountedEvent| {
         if let Some(node) = event.downcast::<NodeHandle>() {
@@ -28,9 +35,37 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     };
     let cleanup = barrier.clone();
     let word_selection = barrier.clone();
+    let animate_wheel = {
+        let barrier = barrier.clone();
+        move |event: &WheelEvent| {
+            let handle = handle.peek();
+            let Some(node) = handle.as_ref() else {
+                return false;
+            };
+            if !*dragging.peek()
+                && event.held_buttons().is_empty()
+                && barrier
+                    .wheel
+                    .queue(node, event.delta(), Instant::now(), measure)
+            {
+                return true;
+            }
+            barrier.wheel.cancel(node);
+            false
+        }
+    };
+    let content_wheel = {
+        let animate_wheel = animate_wheel.clone();
+        move |event: WheelEvent| {
+            if animate_wheel(&event) {
+                event.prevent_default();
+            }
+        }
+    };
     use_drop(move || {
         if let Some(node) = handle.peek().as_ref() {
             cleanup.cancel_scrollbar_drag(node);
+            cleanup.wheel.cancel(node);
         }
     });
     let geometry = metrics();
@@ -43,31 +78,25 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
             ondoubleclick: move |event| word_selection.select_word_at_pointer(event.page_coordinates()),
             if source {
                 pre { class: "source", tabindex: "0", aria_label: "Readonly source",
-                    onmounted: mounted, onscroll: move |_| sync.call(*dragging.peek()), {children} }
+                    onmounted: mounted, onwheel: content_wheel, onscroll: move |_| measure.call(()), {children} }
             } else {
                 section { class: "preview", tabindex: "0", aria_label: "Markdown preview",
-                    onmounted: mounted, onscroll: move |_| sync.call(*dragging.peek()), {children} }
+                    onmounted: mounted, onwheel: content_wheel, onscroll: move |_| measure.call(()), {children} }
             }
             div { class: rail, aria_hidden: true,
-                onpointerenter: move |_| sync.call(*dragging.peek()),
-                onpointermove: move |_| sync.call(*dragging.peek()),
+                onpointerenter: move |_| measure.call(()),
+                onpointermove: move |_| measure.call(()),
                 onwheel: move |event| {
                     event.prevent_default();
-                    let delta = event.delta();
-                    let scale = match delta {
-                        dioxus::html::geometry::WheelDelta::Lines(_) => WHEEL_LINE_PIXELS,
-                        dioxus::html::geometry::WheelDelta::Pages(_) => metrics.peek().viewport,
-                        _ => 1.,
-                    } * WHEEL_MULTIPLIER;
-                    let delta = delta.strip_units();
+                    if animate_wheel(&event) { return; }
+                    let (x, y) = wheel_pixels(event.delta(), metrics.peek().viewport);
                     let node = handle.read().clone();
                     if let Some(node) = node {
                         {
                             let mut doc = node.doc_mut();
-                            doc.scroll_node_by_has_changed(node.node_id(), delta.x * scale, delta.y * scale, |_| {});
-                            doc.shell_provider.request_redraw();
+                            doc.scroll_node_by(node.node_id(), x * WHEEL_MULTIPLIER, y * WHEEL_MULTIPLIER, |_| {});
                         }
-                        sync.call(*dragging.peek());
+                        measure.call(());
                     }
                 },
                 onpointerdown: move |event| {

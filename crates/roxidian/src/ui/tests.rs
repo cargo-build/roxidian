@@ -189,6 +189,15 @@ fn tree_pins_ancestors_and_sidebar_can_be_hidden() {
         mods: Default::default(),
         element: Default::default(),
     }));
+    assert_eq!(
+        doc.inner
+            .borrow()
+            .get_node(tree)
+            .expect("tree")
+            .scroll_offset()
+            .y,
+        960.
+    );
     doc.poll(None);
     barrier.flush();
     assert_eq!(
@@ -558,74 +567,168 @@ fn pane_geometry_changes_without_changing_document_padding() {
 }
 
 #[test]
-fn wheel_applies_fixed_gain_to_native_line_and_pixel_deltas() {
-    use blitz_traits::events::{BlitzWheelDelta, BlitzWheelEvent, UiEvent};
-    use dioxus_native::winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
+fn wheel_accumulates_per_pane_and_animates_real_offsets() {
+    use blitz_traits::events::BlitzWheelDelta;
+    use std::time::Duration;
     let Harness {
         mut doc,
         mut state,
         barrier,
     } = harness();
-    doc.vdom.in_scope(ScopeId::APP, || {
-        let mut state = state.write();
-        state.mode = Mode::Source;
-        let source = "long line\n".repeat(250);
-        state.document = Some(Arc::new(Document {
-            path: PathBuf::from("/tmp/test.md"),
-            source,
-            source_syntax: None,
-            source_html: None,
-            lines: 250,
-            blocks: Vec::new(),
-        }));
-    });
+    let (source, preview, rail) = {
+        let inner = doc.inner.borrow();
+        let source = inner
+            .query_selector(".source")
+            .expect("selector")
+            .expect("source pane");
+        let preview = inner
+            .query_selector(".preview")
+            .expect("selector")
+            .expect("preview pane");
+        let rails = inner.query_selector_all(".scrollbar-rail").expect("rails");
+        (source, preview, rails[1])
+    };
+    let read = || barrier.read_document_scroll();
+    wheel_at(&mut doc, source, BlitzWheelDelta::Lines(-1., 0.));
+    assert_eq!(
+        read().source.x,
+        80.,
+        "horizontal wheel input moves instantly"
+    );
+    assert!(barrier.wheel.started_at(source).is_none());
+    (0..3).for_each(|_| wheel_at(&mut doc, source, BlitzWheelDelta::Lines(0., -1.)));
+    wheel_at(&mut doc, rail, BlitzWheelDelta::Lines(0., -1.));
+    assert_eq!((read().source.y, read().preview.y), (0., 0.));
+
+    let source_started = barrier.wheel.started_at(source).expect("source animation");
+    let preview_started = barrier
+        .wheel
+        .started_at(preview)
+        .expect("preview animation");
+    assert!(
+        barrier
+            .wheel
+            .advance(source_started + Duration::from_millis(50))
+    );
+    let mid = read().source.y;
+    assert!(mid > 0. && mid < 240.);
+    assert!(
+        !barrier
+            .wheel
+            .advance(source_started.max(preview_started) + Duration::from_secs(1))
+    );
+    assert_eq!((read().source.y, read().preview.y), (240., 80.));
+    assert_eq!(
+        read().source.x,
+        80.,
+        "vertical motion preserves horizontal offset"
+    );
     doc.poll(None);
     barrier.flush();
-    let source = doc
-        .inner
-        .borrow()
-        .query_selector("pre.source")
-        .expect("selector")
-        .expect("source");
+
+    let thumb_top = {
+        let inner = doc.inner.borrow();
+        let thumb = inner.get_node(rail).expect("rail").children[0];
+        inner
+            .get_node(thumb)
+            .expect("thumb")
+            .final_layout()
+            .location
+            .y
+    };
+    assert!(thumb_top > 0., "the rail follows the animated pane");
+
+    wheel_at(&mut doc, source, BlitzWheelDelta::Lines(0., -1.));
+    assert!(barrier.wheel.started_at(source).is_some());
+    wheel_at(&mut doc, source, BlitzWheelDelta::Pixels(0., -50.));
+    assert_eq!(read().source.y, 440., "pixel input moves instantly");
+    assert!(
+        !barrier
+            .wheel
+            .advance(std::time::Instant::now() + Duration::from_secs(1))
+    );
+    assert_eq!((read().source.y, read().preview.y), (440., 80.));
+
+    wheel_at(&mut doc, rail, BlitzWheelDelta::Lines(0., -1.));
+    assert!(barrier.wheel.started_at(preview).is_some());
+    doc.vdom
+        .in_scope(ScopeId::APP, || state.write().mode = Mode::Source);
+    doc.poll(None);
+    barrier.flush();
+    assert!(
+        barrier.wheel.started_at(preview).is_none(),
+        "unmount drops the pending target"
+    );
+}
+
+#[test]
+fn wheel_reversal_and_edges_keep_the_signed_target() {
+    use blitz_traits::events::BlitzWheelDelta;
+    use std::time::Duration;
+    let Harness {
+        mut doc, barrier, ..
+    } = harness();
+    let (preview, rail, extent) = {
+        let inner = doc.inner.borrow();
+        let preview = inner
+            .query_selector(".preview")
+            .expect("selector")
+            .expect("preview");
+        let rails = inner.query_selector_all(".scrollbar-rail").expect("rails");
+        let extent = inner
+            .get_node(preview)
+            .expect("preview")
+            .final_layout()
+            .scroll_height();
+        (preview, rails[1], f64::from(extent))
+    };
+    let down = BlitzWheelDelta::Lines(0., -1.);
+    wheel_at(&mut doc, rail, down.clone());
+    wheel_at(&mut doc, rail, BlitzWheelDelta::Lines(0., 1.));
+    assert!(barrier.wheel.started_at(preview).is_none());
+    assert_eq!(barrier.read_document_scroll().preview.y, 0.);
+
+    doc.inner.borrow_mut().scroll_to(
+        preview,
+        0.,
+        extent - 20.,
+        blitz_dom::ScrollBehavior::Instant,
+    );
+    wheel_at(&mut doc, rail, down.clone());
+    let started = barrier
+        .wheel
+        .started_at(preview)
+        .expect("preview animation");
+    wheel_at(&mut doc, rail, down);
+    assert_eq!(
+        barrier.wheel.started_at(preview),
+        Some(started),
+        "a bounded target keeps its frame schedule"
+    );
+    assert!(!barrier.wheel.advance(started + Duration::from_millis(100)));
+    assert_eq!(barrier.read_document_scroll().preview.y, extent);
+}
+
+fn wheel_at(
+    doc: &mut dioxus_native::DioxusDocument,
+    hovered: blitz_dom::NodeId,
+    delta: blitz_traits::events::BlitzWheelDelta,
+) {
+    use blitz_traits::events::{BlitzWheelEvent, UiEvent};
     let pointer = doc
         .inner
         .borrow()
-        .get_node(source)
-        .expect("source node")
+        .get_node(hovered)
+        .expect("wheel target")
         .synthetic_click_event_data(Default::default());
     doc.handle_ui_event(UiEvent::PointerMove(pointer.clone()));
-    [
-        (
-            MouseScrollDelta::LineDelta(0., -1.),
-            BlitzWheelDelta::Lines(0., -1.),
-            80.,
-        ),
-        (
-            MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -50.)),
-            BlitzWheelDelta::Pixels(0., -50.),
-            280.,
-        ),
-    ]
-    .into_iter()
-    .for_each(|(native_delta, delta, offset)| {
-        barrier.accelerate_wheel(&native_delta);
-        doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
-            delta,
-            coords: pointer.coords,
-            buttons: Default::default(),
-            mods: Default::default(),
-            element: Default::default(),
-        }));
-        assert_eq!(
-            doc.inner
-                .borrow()
-                .get_node(source)
-                .expect("source node")
-                .scroll_offset()
-                .y,
-            offset
-        );
-    });
+    doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
+        delta,
+        coords: pointer.coords,
+        buttons: Default::default(),
+        mods: Default::default(),
+        element: Default::default(),
+    }));
 }
 
 #[test]
@@ -693,6 +796,8 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                         .clone_opacity(),
                     1.
                 );
+                wheel_at(&mut doc, rail, BlitzWheelDelta::Lines(0., -1.));
+                assert!(barrier.wheel.started_at(content).is_some());
                 let thumb = doc.inner.borrow().get_node(rail).expect("rail").children[0];
                 let mut pointer = doc
                     .inner
@@ -702,6 +807,7 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                     .synthetic_click_event_data(Default::default());
                 pointer.button = MouseEventButton::Main;
                 doc.handle_ui_event(UiEvent::PointerDown(pointer.clone()));
+                assert!(barrier.wheel.started_at(content).is_none());
                 barrier.drag_scrollbar(f64::from(pointer.coords.client_y) + 150.);
                 doc.poll(None);
                 barrier.flush();

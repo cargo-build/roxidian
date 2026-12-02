@@ -149,6 +149,8 @@ fn load_tree(mut state: Signal<State>, root: PathBuf) {
 }
 
 fn open(mut state: Signal<State>, path: PathBuf, mode: Option<Mode>) {
+    let barrier = consume_context::<std::rc::Rc<crate::native::LayoutBarrier>>();
+    barrier.wheel.clear();
     let (worker, generation) = {
         let mut state = state.write();
         if let Some(task) = state.file_task.take() {
@@ -179,6 +181,7 @@ fn open(mut state: Signal<State>, path: PathBuf, mode: Option<Mode>) {
         state.loading = false;
         match result {
             Ok(Ok(document)) => {
+                barrier.wheel.clear();
                 state.mode = mode.unwrap_or_else(|| Mode::for_path(&document.path));
                 state.document = Some(Arc::new(document));
                 state.find_index = 0;
@@ -643,19 +646,26 @@ fn app() -> Element {
                 state: ElementState::Pressed,
                 ..
             } => {
+                barrier.wheel.clear();
                 if state.peek().select_all {
                     state.write().select_all = false;
                 }
                 barrier.flush();
             }
             WindowEvent::PointerEntered { .. } => barrier.flush(),
-            WindowEvent::Focused(false) => barrier.end_scrollbar_drag(),
-            WindowEvent::MouseWheel { delta, .. } => {
-                barrier.flush();
-                barrier.accelerate_wheel(delta);
+            WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
+                barrier.wheel.clear();
+                barrier.end_scrollbar_drag();
+            }
+            WindowEvent::MouseWheel { .. } => barrier.flush(),
+            WindowEvent::RedrawRequested => {
+                if barrier.wheel.advance(std::time::Instant::now()) {
+                    window.request_redraw();
+                }
             }
             WindowEvent::ModifiersChanged(changed) => modifiers.set(changed.state()),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                barrier.wheel.clear();
                 if modifiers.get().control_key()
                     && event.physical_key == PhysicalKey::Code(KeyCode::KeyC)
                 {
@@ -720,6 +730,7 @@ fn app() -> Element {
 #[component]
 fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>) -> Element {
     let barrier = crate::native::use_layout_barrier();
+    let wheel = barrier.clone();
     let snapshot = state.read();
     let document = snapshot.document.clone();
     let root = snapshot.root.display().to_string();
@@ -737,6 +748,9 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
                 if event.modifiers().ctrl() && matches!(event.code(), Code::KeyC | Code::KeyA | Code::KeyL) { event.prevent_default(); }
             },
             onmounted: move |event| barrier.mount(event),
+            onwheel: move |event| {
+                if event.default_action_enabled() { wheel.accelerate_wheel(event.delta()); }
+            },
             onclick: move |_| {if state.peek().menu.is_some() {state.write().menu=None;}},
             header { class: "toolbar",
                 button { class:"workspace-toggle", title: "Toggle workspace (Ctrl+B)", aria_label: "Toggle workspace", aria_expanded: snapshot.layout.sidebar_visible,
