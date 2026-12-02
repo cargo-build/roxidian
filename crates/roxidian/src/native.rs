@@ -1,18 +1,16 @@
 //! Synchronize Blitz layout before pointer hit-testing after Dioxus mutations.
 
-use dioxus::{
-    html::geometry::{PagePoint, WheelDelta},
-    prelude::*,
-};
+use dioxus::{html::geometry::WheelDelta, prelude::*};
 use dioxus_native::NodeHandle;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     time::Instant,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
+mod selection;
 pub(crate) mod wheel;
+use selection::WordSelection;
 use wheel::{WHEEL_MULTIPLIER, WheelAnimations, wheel_pixels};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -70,6 +68,7 @@ struct ScrollbarDrag {
 pub struct LayoutBarrier {
     mounted: RefCell<Option<NodeHandle>>,
     scrollbar_drag: RefCell<Option<ScrollbarDrag>>,
+    word_selection: WordSelection,
     pub(crate) wheel: WheelAnimations,
     pending: Cell<bool>,
     started: Instant,
@@ -80,6 +79,7 @@ impl LayoutBarrier {
         Self {
             mounted: RefCell::new(None),
             scrollbar_drag: RefCell::new(None),
+            word_selection: WordSelection::default(),
             wheel: WheelAnimations::new(wheel_boost),
             pending: Cell::new(true),
             started: Instant::now(),
@@ -205,54 +205,6 @@ impl LayoutBarrier {
         let doc = mounted.as_ref()?.doc();
         let (id, offset) = doc.find_text_position(x as f32, y as f32)?;
         word_at(inline_text(doc.get_node(id)?)?, offset).map(str::to_string)
-    }
-
-    pub fn select_word_at_pointer(&self, point: PagePoint) {
-        self.flush();
-        let mounted = self.mounted.borrow();
-        let Some(handle) = mounted.as_ref() else {
-            return;
-        };
-        let mut doc = handle.doc_mut();
-        let Some(hit) = doc
-            .hit(point.x as f32, point.y as f32)
-            .filter(|hit| hit.is_text)
-        else {
-            return;
-        };
-        let Some(root) = doc
-            .get_node(hit.node_id)
-            .and_then(|node| node.inline_root_ancestor())
-        else {
-            return;
-        };
-        let Some(element) = root.element_data() else {
-            return;
-        };
-        if matches!(&*element.name.local, "button" | "input") {
-            return;
-        }
-        let Some(offset) = root.text_offset_at_point(hit.x, hit.y) else {
-            return;
-        };
-        let Some(layout) = element.inline_layout_data.as_ref() else {
-            return;
-        };
-        // A hit on the trailing half of a glyph may report the end of the word.
-        let range = layout
-            .text
-            .unicode_word_indices()
-            .take_while(|(start, _)| *start <= offset)
-            .filter_map(|(start, word)| {
-                let end = start + word.len();
-                (offset <= end).then_some(start..end)
-            })
-            .last();
-        if let Some(range) = range {
-            let id = root.id;
-            doc.set_text_selection(id, range.start, id, range.end);
-            doc.shell_provider.request_redraw();
-        }
     }
 
     /// Trimmed text of the nearest block ancestor under the pointer.

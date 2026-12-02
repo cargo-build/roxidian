@@ -151,6 +151,7 @@ fn load_tree(mut state: Signal<State>, root: PathBuf) {
 fn open(mut state: Signal<State>, path: PathBuf, mode: Option<Mode>) {
     let barrier = consume_context::<std::rc::Rc<crate::native::LayoutBarrier>>();
     barrier.wheel.clear();
+    barrier.cancel_word_selection();
     let (worker, generation) = {
         let mut state = state.write();
         if let Some(task) = state.file_task.take() {
@@ -182,6 +183,7 @@ fn open(mut state: Signal<State>, path: PathBuf, mode: Option<Mode>) {
         match result {
             Ok(Ok(document)) => {
                 barrier.wheel.clear();
+                barrier.cancel_word_selection();
                 state.mode = mode.unwrap_or_else(|| Mode::for_path(&document.path));
                 state.document = Some(Arc::new(document));
                 state.find_index = 0;
@@ -628,6 +630,7 @@ fn app(wheel_boost: bool) -> Element {
                 }
             }
             WindowEvent::PointerLeft { .. } => {
+                barrier.cancel_word_selection();
                 if state.peek().pointer.is_some() {
                     state.write().pointer = None;
                 }
@@ -656,6 +659,7 @@ fn app(wheel_boost: bool) -> Element {
             WindowEvent::PointerEntered { .. } => barrier.flush(),
             WindowEvent::Focused(false) | WindowEvent::Occluded(true) => {
                 barrier.wheel.clear();
+                barrier.cancel_word_selection();
                 barrier.end_scrollbar_drag();
             }
             WindowEvent::MouseWheel { .. } => barrier.flush(),
@@ -732,6 +736,9 @@ fn app(wheel_boost: bool) -> Element {
 fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>) -> Element {
     let barrier = crate::native::use_layout_barrier();
     let wheel = barrier.clone();
+    let drag_words = barrier.clone();
+    let release_words = barrier.clone();
+    let cancel_words = barrier.clone();
     let snapshot = state.read();
     let document = snapshot.document.clone();
     let root = snapshot.root.display().to_string();
@@ -749,6 +756,9 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
                 if event.modifiers().ctrl() && matches!(event.code(), Code::KeyC | Code::KeyA | Code::KeyL) { event.prevent_default(); }
             },
             onmounted: move |event| barrier.mount(event),
+            onpointermove: move |event| drag_words.drag_word_selection(&event),
+            onpointerup: move |event| release_words.release_word_selection(&event),
+            onpointercancel: move |_| cancel_words.cancel_word_selection(),
             onwheel: move |event| {
                 if event.default_action_enabled() { wheel.accelerate_wheel(event.delta()); }
             },

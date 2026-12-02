@@ -333,10 +333,10 @@ fn selection_copy_uses_selected_text_instead_of_the_whole_source() {
 
 #[test]
 fn double_click_selects_and_copies_a_word_in_preview_and_source() -> anyhow::Result<()> {
-    use blitz_traits::events::{PointerCoords, UiEvent};
+    use blitz_traits::events::{MouseEventButtons, UiEvent};
     let directory = tempfile::tempdir()?;
     let file = directory.path().join("words.md");
-    std::fs::write(&file, "привет, второй.\n")?;
+    std::fs::write(&file, "привет, второй, третий.\n\nследующая строка.\n")?;
     let document = Arc::new(Document::load(&file)?);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -355,47 +355,125 @@ fn double_click_selects_and_copies_a_word_in_preview_and_source() -> anyhow::Res
                 });
                 doc.poll(None);
                 barrier.flush();
-                let pointer = {
-                    let inner = doc.inner.borrow();
-                    let id = inner
-                        .query_selector(selector)
-                        .expect("selector")
-                        .expect("text");
-                    let node = inner.get_node(id).expect("reader text node");
-                    let position = node.absolute_position(0., 0.);
-                    let padding = node.final_layout().padding;
-                    let x = position.x + padding.left + 8.;
-                    let y = position.y + padding.top + 10.;
-                    assert!(inner.hit(x, y).is_some_and(|hit| hit.is_text));
-                    let mut pointer = node.synthetic_click_event_data(Default::default());
-                    pointer.coords = PointerCoords {
-                        page_x: x,
-                        page_y: y,
-                        client_x: x,
-                        client_y: y,
-                        screen_x: x,
-                        screen_y: y,
-                    };
-                    pointer
-                };
-                let mut click = || {
-                    doc.handle_ui_event(UiEvent::PointerDown(pointer.clone()));
-                    doc.handle_ui_event(UiEvent::PointerUp(pointer.clone()));
-                };
-                click();
-                assert_eq!(barrier.selected_text(), None, "{selector} single click");
-                click();
+                let first = pointer_at_text_offset(&doc, selector, "п".len());
+                let second = pointer_at_text_offset(&doc, selector, "привет, в".len());
+                let third = pointer_at_text_offset(&doc, selector, "привет, второй, т".len());
+
+                doc.handle_ui_event(UiEvent::PointerDown(first.clone()));
+                doc.handle_ui_event(UiEvent::PointerMove(second.clone()));
                 assert_eq!(
                     barrier.selected_text().as_deref(),
-                    Some("привет"),
-                    "{selector} double click"
+                    Some("ривет, в"),
+                    "{selector} a regular drag uses character boundaries"
                 );
+                let mut release = second.clone();
+                release.buttons = MouseEventButtons::None;
+                doc.handle_ui_event(UiEvent::PointerUp(release.clone()));
+
+                doc.handle_ui_event(UiEvent::PointerDown(second.clone()));
+                assert_eq!(barrier.selected_text(), None, "{selector} press after drag");
+                doc.handle_ui_event(UiEvent::PointerUp(release.clone()));
+                assert_eq!(barrier.selected_text(), None, "{selector} single click");
+                doc.handle_ui_event(UiEvent::PointerDown(second));
+                assert_eq!(
+                    barrier.selected_text().as_deref(),
+                    Some("второй"),
+                    "{selector} second press before release"
+                );
+                doc.handle_ui_event(UiEvent::PointerMove(third.clone()));
+                assert_eq!(
+                    barrier.selected_text().as_deref(),
+                    Some("второй, третий"),
+                    "{selector} forward drag selects entire words"
+                );
+                if mode == Mode::Preview {
+                    let paragraph =
+                        pointer_at_text_offset(&doc, ".preview p:nth-child(2)", "с".len());
+                    doc.handle_ui_event(UiEvent::PointerMove(paragraph));
+                    assert_eq!(
+                        barrier.selected_text().as_deref(),
+                        Some("второй, третий. следующая"),
+                        "drag across paragraphs uses each word's document order"
+                    );
+                }
+                doc.handle_ui_event(UiEvent::PointerMove(first));
+                assert_eq!(
+                    barrier.selected_text().as_deref(),
+                    Some("привет, второй"),
+                    "{selector} reverse drag keeps the anchor word"
+                );
+                let sidebar_visible = state.peek().layout.sidebar_visible;
+                let mut toolbar = {
+                    let inner = doc.inner.borrow();
+                    let id = inner
+                        .query_selector(".workspace-toggle")
+                        .expect("selector")
+                        .expect("workspace toggle");
+                    inner
+                        .get_node(id)
+                        .expect("workspace toggle node")
+                        .synthetic_click_event_data(Default::default())
+                };
+                toolbar.buttons = MouseEventButtons::Primary;
+                doc.handle_ui_event(UiEvent::PointerMove(toolbar.clone()));
+                assert_eq!(
+                    barrier.selected_text().as_deref(),
+                    Some("привет, второй"),
+                    "{selector} a held drag stays in its pane"
+                );
+                toolbar.buttons = MouseEventButtons::None;
+                doc.handle_ui_event(UiEvent::PointerUp(toolbar));
+                assert_eq!(
+                    state.peek().layout.sidebar_visible,
+                    sidebar_visible,
+                    "{selector} releasing a selection over the toolbar does not click it"
+                );
+                let mut hover = third;
+                hover.buttons = MouseEventButtons::None;
+                doc.handle_ui_event(UiEvent::PointerMove(hover));
+                assert_eq!(barrier.selected_text().as_deref(), Some("привет, второй"));
                 doc.vdom
                     .in_scope(ScopeId::APP, || copy_shortcut(state, &barrier, false));
-                clipboard_receipt(&mut doc, "привет").await;
+                clipboard_receipt(&mut doc, "привет, второй").await;
             }
         });
     Ok(())
+}
+
+fn pointer_at_text_offset(
+    doc: &dioxus_native::DioxusDocument,
+    selector: &str,
+    offset: usize,
+) -> blitz_traits::events::BlitzPointerEvent {
+    use blitz_traits::events::{MouseEventButtons, PointerCoords};
+
+    let inner = doc.inner.borrow();
+    let id = inner
+        .query_selector(selector)
+        .expect("selector")
+        .expect("text");
+    let node = inner.get_node(id).expect("reader text node");
+    let position = node.absolute_position(0., 0.);
+    let layout = node.final_layout();
+    let y = position.y + layout.padding.top + 10.;
+    let x = (0..layout.content_box_width().floor() as u32)
+        .map(|column| position.x + layout.padding.left + column as f32 + 0.5)
+        .find(|&x| {
+            inner.find_text_position(x, y) == Some((id, offset))
+                && inner.hit(x, y).is_some_and(|hit| hit.is_text)
+        })
+        .unwrap_or_else(|| panic!("no text hit for {selector} at byte {offset}"));
+    let mut pointer = node.synthetic_click_event_data(Default::default());
+    pointer.coords = PointerCoords {
+        page_x: x,
+        page_y: y,
+        client_x: x,
+        client_y: y,
+        screen_x: x,
+        screen_y: y,
+    };
+    pointer.buttons = MouseEventButtons::Primary;
+    pointer
 }
 
 #[test]

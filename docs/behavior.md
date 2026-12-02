@@ -60,8 +60,9 @@ syntax, not utility names occurring in arguments. Positional arguments remain up
 flag and ENV values are italic. Comments are muted italic text.
 
 Ordinary Markdown line endings flow as spaces; explicit hard breaks remain line breaks.
-A primary double click on a word selects it in preview or source using Unicode
-word boundaries. The selection can be copied with Ctrl+C.
+A primary double-click in preview or source selects the word on the second
+press using Unicode word boundaries. Dragging while the button is held extends
+the selection by whole words in that pane. Releasing keeps the selection for Ctrl+C.
 Ctrl+C copies selected text, including with a non-Latin keyboard layout, and copies
 the whole document source when nothing is selected; Ctrl+Shift+C
 copies the exact document source. Ctrl+A selects all rendered text of the reader

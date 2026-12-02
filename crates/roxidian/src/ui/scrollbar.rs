@@ -65,6 +65,7 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
         }
     };
     use_drop(move || {
+        cleanup.cancel_word_selection();
         if let Some(node) = handle.peek().as_ref() {
             cleanup.cancel_scrollbar_drag(node);
             cleanup.wheel.cancel(node);
@@ -77,7 +78,11 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     };
     rsx! {
         div { class: "document-pane", style,
-            ondoubleclick: move |event| word_selection.select_word_at_pointer(event.page_coordinates()),
+            onpointerdown: move |event| {
+                if let Some(pane) = handle.peek().as_ref() {
+                    word_selection.press_word_selection(pane, &event);
+                }
+            },
             if source {
                 pre { class: "source", tabindex: "0", aria_label: "Readonly source",
                     onmounted: mounted, onwheel: content_wheel, onscroll: move |_| measure.call(()), {children} }
