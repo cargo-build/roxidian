@@ -10,6 +10,9 @@ pub struct Arguments {
     pub path: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t=crate::theme::Theme::default())]
     pub theme: crate::theme::Theme,
+    /// Keep a fixed wheel distance with smooth acceleration and braking.
+    #[arg(long)]
+    pub no_wheel_boost: bool,
 }
 use std::path::{Path, PathBuf};
 

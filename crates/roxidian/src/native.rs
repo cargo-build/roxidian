@@ -75,19 +75,16 @@ pub struct LayoutBarrier {
     started: Instant,
 }
 
-impl Default for LayoutBarrier {
-    fn default() -> Self {
+impl LayoutBarrier {
+    pub(crate) fn new(wheel_boost: bool) -> Self {
         Self {
             mounted: RefCell::new(None),
             scrollbar_drag: RefCell::new(None),
-            wheel: WheelAnimations::default(),
+            wheel: WheelAnimations::new(wheel_boost),
             pending: Cell::new(true),
             started: Instant::now(),
         }
     }
-}
-
-impl LayoutBarrier {
     /// Move the pane directly with its hover rail. @req DECL0001
     pub fn begin_scrollbar_drag(&self, handle: NodeHandle, y: f64, onchange: EventHandler<bool>) {
         self.wheel.cancel(&handle);

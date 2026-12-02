@@ -92,6 +92,10 @@ fn standalone_source_shows_syntax_and_search_matches() {
 }
 
 fn harness() -> Harness {
+    harness_with_wheel_boost(true)
+}
+
+fn harness_with_wheel_boost(wheel_boost: bool) -> Harness {
     fn fixture() -> Element {
         let slot = use_context::<Rc<Cell<Option<Signal<State>>>>>();
         let state = use_signal(|| {
@@ -112,7 +116,7 @@ fn harness() -> Harness {
         rsx! {Shell {state}}
     }
     let slot: Rc<Cell<Option<Signal<State>>>> = Rc::new(Cell::new(None));
-    let barrier = Rc::new(crate::native::LayoutBarrier::default());
+    let barrier = Rc::new(crate::native::LayoutBarrier::new(wheel_boost));
     let vdom = VirtualDom::new(fixture);
     let clipboard: Arc<dyn blitz_traits::shell::ShellProvider> = Arc::new(TestClipboard::default());
     vdom.provide_root_context(clipboard.clone());
@@ -574,7 +578,7 @@ fn wheel_accumulates_per_pane_and_animates_real_offsets() {
         mut doc,
         mut state,
         barrier,
-    } = harness();
+    } = harness_with_wheel_boost(false);
     let (source, preview, rail) = {
         let inner = doc.inner.borrow();
         let source = inner
@@ -662,6 +666,46 @@ fn wheel_accumulates_per_pane_and_animates_real_offsets() {
 }
 
 #[test]
+fn wheel_boost_follows_the_pane_from_content_to_rail() {
+    use blitz_traits::events::BlitzWheelDelta;
+    use std::time::Duration;
+    let Harness {
+        mut doc, barrier, ..
+    } = harness();
+    let (source, preview, source_rail, preview_rail) = {
+        let inner = doc.inner.borrow();
+        let source = inner
+            .query_selector(".source")
+            .expect("selector")
+            .expect("source");
+        let preview = inner
+            .query_selector(".preview")
+            .expect("selector")
+            .expect("preview");
+        let rails = inner.query_selector_all(".scrollbar-rail").expect("rails");
+        (source, preview, rails[0], rails[1])
+    };
+    wheel_at(&mut doc, source, BlitzWheelDelta::Lines(0., -1.));
+    let first = barrier.wheel.started_at(source).expect("first step");
+    wheel_at(&mut doc, source_rail, BlitzWheelDelta::Lines(0., -1.));
+    let second = barrier.wheel.started_at(source).expect("second step");
+    wheel_at(&mut doc, preview_rail, BlitzWheelDelta::Lines(0., -1.));
+    let third = barrier.wheel.started_at(preview).expect("preview step");
+    assert!(
+        !barrier
+            .wheel
+            .advance(second.max(third) + Duration::from_secs(1))
+    );
+    let expected = if second.duration_since(first) < Duration::from_millis(120) {
+        180.
+    } else {
+        160.
+    };
+    let positions = barrier.read_document_scroll();
+    assert_eq!((positions.source.y, positions.preview.y), (expected, 80.));
+}
+
+#[test]
 fn wheel_reversal_and_edges_keep_the_signed_target() {
     use blitz_traits::events::BlitzWheelDelta;
     use std::time::Duration;
@@ -705,7 +749,9 @@ fn wheel_reversal_and_edges_keep_the_signed_target() {
         Some(started),
         "a bounded target keeps its frame schedule"
     );
-    assert!(!barrier.wheel.advance(started + Duration::from_millis(100)));
+    assert!(barrier.wheel.advance(started + Duration::from_millis(100)));
+    assert!(barrier.read_document_scroll().preview.y < extent);
+    assert!(!barrier.wheel.advance(started + Duration::from_secs(1)));
     assert_eq!(barrier.read_document_scroll().preview.y, extent);
 }
 

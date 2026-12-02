@@ -21,7 +21,7 @@ fn main() {
         .map_err(anyhow::Error::from)
         .and_then(|cwd| cli::Launch::resolve(&cwd, args.path.as_deref()));
     match launch {
-        Ok(launch) => ui::run(launch, args.theme),
+        Ok(launch) => ui::run(launch, args.theme, !args.no_wheel_boost),
         Err(error) => {
             eprintln!("rox: {error:#}");
             std::process::exit(1);

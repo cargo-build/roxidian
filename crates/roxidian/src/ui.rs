@@ -569,9 +569,10 @@ fn activate(mut state: Signal<State>, entry: Entry) {
     }
 }
 
-fn app() -> Element {
-    let barrier =
-        use_context_provider(|| std::rc::Rc::new(crate::native::LayoutBarrier::default()));
+fn app(wheel_boost: bool) -> Element {
+    let barrier = use_context_provider(move || {
+        std::rc::Rc::new(crate::native::LayoutBarrier::new(wheel_boost))
+    });
     let launch = use_context::<Launch>();
     let initial_theme = use_context::<Theme>();
     let mut state = use_signal(|| State::new(&launch, initial_theme, Mode::Preview));
@@ -829,7 +830,7 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
     }
 }
 
-pub fn run(launch: Launch, theme: Theme) {
+pub fn run(launch: Launch, theme: Theme, wheel_boost: bool) {
     let attributes = dioxus_native::WindowAttributes::default()
         .with_title("roxidian")
         .with_decorations(false)
@@ -840,8 +841,9 @@ pub fn run(launch: Launch, theme: Theme) {
         dioxus_native::winit::platform::wayland::WindowAttributesWayland::default()
             .with_name("roxidian", "roxidian"),
     ));
-    dioxus_native::launch_cfg(
+    dioxus_native::launch_cfg_with_props(
         app,
+        wheel_boost,
         vec![
             Box::new(move || Box::new(launch.clone())),
             Box::new(move || Box::new(theme)),
