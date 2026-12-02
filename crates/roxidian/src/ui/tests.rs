@@ -558,40 +558,9 @@ fn pane_geometry_changes_without_changing_document_padding() {
 }
 
 #[test]
-fn wheel_acceleration_follows_line_cadence() {
-    use dioxus::html::geometry::WheelDelta;
-    use std::time::{Duration, Instant};
-    let barrier = crate::native::LayoutBarrier::default();
-    let start = Instant::now();
-    let sample =
-        |millis, delta| barrier.wheel_multiplier(delta, start + Duration::from_millis(millis));
-    let down = WheelDelta::lines(0., -1., 0.);
-    let up = WheelDelta::lines(0., 1., 0.);
-    assert_eq!(sample(0, down), 1.);
-    assert_eq!(sample(120, down), 1.);
-    assert!((sample(195, down) - 2.5).abs() < 1e-9);
-    assert_eq!(sample(225, down), 4.);
-    assert_eq!(sample(235, down), 4.);
-    assert_eq!(sample(245, up), 1., "direction change");
-    let fractional = WheelDelta::lines(0., 0.125, 0.);
-    assert_eq!(
-        sample(265, fractional),
-        1.,
-        "small steps at high event frequency"
-    );
-    assert_eq!(sample(385, up), 1., "pause");
-    assert_eq!(
-        sample(445, WheelDelta::lines(0., 2., 0.)),
-        4.,
-        "batched steps"
-    );
-    assert_eq!(sample(455, WheelDelta::pixels(0., 20., 0.)), 1.);
-    assert_eq!(sample(465, up), 1., "new line gesture after pixel input");
-}
-
-#[test]
-fn content_wheel_starts_at_native_speed_and_preserves_pixel_distance() {
+fn wheel_applies_fixed_gain_to_native_line_and_pixel_deltas() {
     use blitz_traits::events::{BlitzWheelDelta, BlitzWheelEvent, UiEvent};
+    use dioxus_native::winit::{dpi::PhysicalPosition, event::MouseScrollDelta};
     let Harness {
         mut doc,
         mut state,
@@ -626,12 +595,20 @@ fn content_wheel_starts_at_native_speed_and_preserves_pixel_distance() {
         .synthetic_click_event_data(Default::default());
     doc.handle_ui_event(UiEvent::PointerMove(pointer.clone()));
     [
-        (BlitzWheelDelta::Lines(0., -1.), 20.),
-        (BlitzWheelDelta::Pixels(0., -50.), 70.),
-        (BlitzWheelDelta::Pixels(0., -50.), 120.),
+        (
+            MouseScrollDelta::LineDelta(0., -1.),
+            BlitzWheelDelta::Lines(0., -1.),
+            80.,
+        ),
+        (
+            MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -50.)),
+            BlitzWheelDelta::Pixels(0., -50.),
+            280.,
+        ),
     ]
     .into_iter()
-    .for_each(|(delta, offset)| {
+    .for_each(|(native_delta, delta, offset)| {
+        barrier.accelerate_wheel(&native_delta);
         doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
             delta,
             coords: pointer.coords,
@@ -749,9 +726,8 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                     "release ends dragging"
                 );
                 doc.handle_ui_event(UiEvent::PointerUp(pointer.clone()));
-                barrier.reset_wheel();
                 doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
-                    delta: BlitzWheelDelta::Lines(0., -1.),
+                    delta: BlitzWheelDelta::Pixels(0., -50.),
                     coords: pointer.coords,
                     buttons: Default::default(),
                     mods: Default::default(),
@@ -761,8 +737,8 @@ fn document_scrollbar_reveals_before_wheel_and_drags_each_pane() {
                 let node = inner.get_node(content).expect("content");
                 assert_eq!(
                     node.scroll_offset().y,
-                    (offset + 20.).min(f64::from(node.final_layout().scroll_height())),
-                    "the first wheel step over the {mode:?} rail uses native speed"
+                    (offset + 200.).min(f64::from(node.final_layout().scroll_height())),
+                    "wheel still works over the rail"
                 );
             });
         });

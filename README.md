@@ -77,9 +77,7 @@ rules and excludes VCS/build caches and binary files. Each scan reads up to 10,0
 Markdown fills the reader with 5vw horizontal padding. Dark mode adds SynthWave glow;
 folders use italic cyan labels. Their ancestor chain stays visible when the tree scrolls.
 Markdown filenames use violet; file types have embedded SVG icons. AGENTS.md and
-SKILL.md use a bold animated neon gradient. Slow mouse wheel steps scroll at native
-speed, and fast steps in the same direction move up to 4× as far. Pixel-based
-scrolling keeps its original distance.
+SKILL.md use a bold animated neon gradient. Wheel scrolling is 4× the native baseline.
 Each document pane reveals a draggable scrollbar when the pointer reaches its right edge.
 Fenced blocks offer Copy and Wrap. Shell highlighting
 uses syntax positions: commands are bold, positional arguments upright, flags and ENV
