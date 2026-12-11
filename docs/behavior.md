@@ -17,6 +17,11 @@ paragraphs, emphasis, lists, quotes, fenced code, links, local images, task list
 GFM tables receive native rendering. Raw HTML is displayed as literal text; scripts
 are never evaluated. Local document links resolve relative to the displayed file.
 
+Clicking a local or HTTP(S) image in Preview or Split opens its source in
+Oculante (DECL0005). The original bytes preserve animated GIF frames. An image
+inside a link opens the image itself, and surrounding link text follows its link.
+Image fetch and viewer launch failures appear in the reader's error banner.
+
 External filesystem changes refresh the view without manual reload: the tree follows
 created, removed and renamed entries in the workspace root and expanded folders, and
 the open document re-reads when its file or an ancestor folder changes. Watching never

@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod image_viewer;
 mod selection;
 pub(crate) mod wheel;
 use selection::WordSelection;

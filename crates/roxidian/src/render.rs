@@ -1,8 +1,16 @@
 //! Semantic HTML through RSX: source text never becomes executable markup.
 
 use crate::document::{self, Destination, Node, plain};
+use dioxus::html::input_data::keyboard_types::NamedKey;
 use dioxus::prelude::*;
 use pulldown_cmark::{HeadingLevel, Tag};
+use url::Url;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PreviewAction {
+    Link(String),
+    Image(Url),
+}
 
 struct Highlights {
     ranges: Vec<std::ops::Range<usize>>,
@@ -55,7 +63,7 @@ impl Highlights {
 pub fn nodes(
     nodes: &[Node],
     path: &Path,
-    follow: EventHandler<String>,
+    onaction: EventHandler<PreviewAction>,
     query: &str,
     active: usize,
 ) -> Element {
@@ -64,7 +72,7 @@ pub fn nodes(
         offset: 0,
         active,
     };
-    walk(nodes, path, follow, &mut highlights, false)
+    walk(nodes, path, onaction, &mut highlights, false)
 }
 
 pub fn source(
@@ -118,17 +126,17 @@ pub fn slug(text: &str) -> String {
 fn walk(
     nodes: &[Node],
     path: &Path,
-    follow: EventHandler<String>,
+    onaction: EventHandler<PreviewAction>,
     highlights: &mut Highlights,
     header: bool,
 ) -> Element {
-    rsx! { for (index,node) in nodes.iter().enumerate() { Fragment { key: "{index}", {element(node,path,follow,highlights,header)} } } }
+    rsx! { for (index,node) in nodes.iter().enumerate() { Fragment { key: "{index}", {element(node,path,onaction,highlights,header)} } } }
 }
 
 fn element(
     node: &Node,
     path: &Path,
-    follow: EventHandler<String>,
+    onaction: EventHandler<PreviewAction>,
     highlights: &mut Highlights,
     header: bool,
 ) -> Element {
@@ -160,7 +168,7 @@ fn element(
             let content = walk(
                 children,
                 path,
-                follow,
+                onaction,
                 highlights,
                 header || matches!(tag, Tag::TableHead),
             );
@@ -202,30 +210,68 @@ fn element(
                 } => {
                     let href = dest_url.to_string();
                     rsx! { a { href: "{dest_url}", title: "{title}", onclick: move |event| {
-                        if !href.starts_with('#') { event.prevent_default(); follow.call(href.clone()); }
+                        if event.default_action_enabled() && !href.starts_with('#') {
+                            event.prevent_default();
+                            onaction.call(PreviewAction::Link(href.clone()));
+                        }
                     }, {content} } }
                 }
                 Tag::Image {
                     dest_url, title, ..
-                } => {
-                    let src = match document::destination(path, dest_url) {
-                        Ok(Destination::Local(path)) => {
-                            url::Url::from_file_path(path).ok().map(String::from)
-                        }
-                        Ok(Destination::External(url))
-                            if url.starts_with("https://") || url.starts_with("http://") =>
-                        {
-                            Some(url)
-                        }
-                        _ => None,
-                    };
-                    let alt = plain(children);
-                    match src {
-                        Some(src) => rsx! { img { src, alt, title: "{title}" } },
-                        None => rsx! { span { class: "muted", "[Image: {alt}]" } },
+                } => image(path, dest_url, title, plain(children), onaction),
+                _ => content,
+            }
+        }
+    }
+}
+
+fn image(
+    path: &Path,
+    destination: &str,
+    title: &str,
+    alt: String,
+    onaction: EventHandler<PreviewAction>,
+) -> Element {
+    let source = match document::destination(path, destination) {
+        Ok(Destination::Local(path)) => Url::from_file_path(path).ok(),
+        Ok(Destination::External(url))
+            if url.starts_with("https://") || url.starts_with("http://") =>
+        {
+            Url::parse(&url).ok()
+        }
+        _ => None,
+    };
+    let Some(source) = source else {
+        return rsx! { span { class: "muted", "[Image: {alt}]" } };
+    };
+    let src = source.as_str().to_owned();
+    let clicked = source.clone();
+    let title = if title.is_empty() {
+        "Open in Oculante"
+    } else {
+        title
+    }
+    .to_owned();
+    let label = if alt.is_empty() {
+        "Open image in Oculante".to_owned()
+    } else {
+        format!("Open {alt} in Oculante")
+    };
+    rsx! {
+        img {
+            src, alt, title, aria_label: label, role: "button", tabindex: "0",
+            onclick: move |event| {
+                event.prevent_default();
+                onaction.call(PreviewAction::Image(clicked.clone()));
+            },
+            onkeydown: move |event| {
+                let key = event.key();
+                if key == Key::Named(NamedKey::Enter) || matches!(key, Key::Character(text) if text == " ") {
+                    event.prevent_default();
+                    if !event.is_auto_repeating() {
+                        onaction.call(PreviewAction::Image(source.clone()));
                     }
                 }
-                _ => content,
             }
         }
     }

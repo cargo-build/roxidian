@@ -10,19 +10,22 @@ description = "A native readonly Markdown workspace viewer built with Dioxus and
 anyhow = "1"
 dioxus = { version = "0.8.0-alpha.3", default-features = false, features = ["macro", "html", "signals", "hooks", "mounted"] }
 dioxus-native = { version = "0.8.0-alpha.3", default-features = false, features = ["accessibility", "net", "html", "svg", "system-fonts", "clipboard", "vello-hybrid", "scrollbars"] }
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "process", "rt", "sync", "time"] }
 blitz-traits = { version = "0.3.0-beta.4", default-features = false }
 blitz-dom = { version = "0.3.0-beta.4", default-features = false }
+blitz-net = { version = "0.3.0-beta.4", default-features = false }
 # Feature unification: blitz-shell's arboard is X11-only without this feature,
 # which silently writes the XWayland clipboard on Wayland sessions.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 webbrowser = "1"
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
+image = { version = "0.25", default-features = false }
 nucleo-matcher = "0.3"
 notify = "8"
 regex = "1"
 pulldown-cmark = "0.13.6"
+tempfile = "3"
 url = "2"
 unicode-segmentation = "1"
 tree-sitter = "0.27"
@@ -35,7 +38,6 @@ name = "rox"
 path = "src/main.rs"
 
 [dev-dependencies]
-tempfile = "3"
 blitz-html = { version = "0.3.0-beta.4", default-features = false }
 
 [lints]

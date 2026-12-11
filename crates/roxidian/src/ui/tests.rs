@@ -2,7 +2,10 @@
 
 use super::*;
 use blitz_dom::Document as _;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Default)]
 struct TestClipboard(std::sync::Mutex<Option<String>>);
@@ -28,6 +31,79 @@ struct Harness {
     doc: dioxus_native::DioxusDocument,
     state: Signal<State>,
     barrier: Rc<crate::native::LayoutBarrier>,
+}
+
+#[test]
+fn preview_clicks_dispatch_images_and_keep_text_links() {
+    use blitz_traits::events::{MouseEventButtons, UiEvent};
+    use render::PreviewAction;
+    use url::Url;
+
+    fn preview() -> Element {
+        let actions = use_context::<Rc<RefCell<Vec<PreviewAction>>>>();
+        let onaction = use_callback(move |action| actions.borrow_mut().push(action));
+        let nodes = document::parse(
+            "[![local image](<media/still image.png>)](elsewhere.md)\n\n\
+             ![remote animation](https://example.com/image?id=1)\n\n\
+             [text link](elsewhere.md)",
+        );
+        rsx! {
+            style { "img {{ width: 48px; height: 48px; }}" }
+            article { class: "markdown",
+                {render::nodes(&nodes, Path::new("/tmp/notes/doc.md"), onaction, "", 0)}
+            }
+        }
+    }
+
+    let actions = Rc::new(RefCell::new(Vec::<PreviewAction>::new()));
+    let vdom = VirtualDom::new(preview);
+    vdom.provide_root_context(actions.clone());
+    let mut doc = dioxus_native::DioxusDocument::new(
+        vdom,
+        dioxus_native::DocumentConfig {
+            viewport: Some(blitz_traits::shell::Viewport::new(
+                640,
+                480,
+                1.,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..Default::default()
+        },
+    );
+    doc.initial_build();
+    doc.inner.borrow_mut().resolve(0.);
+    for selector in [".markdown a img", ".markdown p:nth-child(2) img"] {
+        let mut pointer = {
+            let inner = doc.inner.borrow();
+            let id = inner
+                .query_selector(selector)
+                .expect("selector")
+                .expect(selector);
+            inner
+                .get_node(id)
+                .expect("image node")
+                .synthetic_click_event_data(Default::default())
+        };
+        pointer.buttons = MouseEventButtons::Primary;
+        doc.handle_ui_event(UiEvent::PointerDown(pointer.clone()));
+        pointer.buttons = MouseEventButtons::None;
+        doc.handle_ui_event(UiEvent::PointerUp(pointer));
+    }
+    let mut pointer = pointer_at_text_offset(&doc, ".markdown p:nth-child(3)", 3);
+    doc.handle_ui_event(UiEvent::PointerDown(pointer.clone()));
+    pointer.buttons = MouseEventButtons::None;
+    doc.handle_ui_event(UiEvent::PointerUp(pointer));
+
+    assert_eq!(
+        *actions.borrow(),
+        [
+            PreviewAction::Image(
+                Url::from_file_path("/tmp/notes/media/still image.png").expect("absolute path")
+            ),
+            PreviewAction::Image(Url::parse("https://example.com/image?id=1").expect("image URL")),
+            PreviewAction::Link("elsewhere.md".into()),
+        ]
+    );
 }
 
 #[test]

@@ -129,7 +129,8 @@ button:disabled { opacity: .45; cursor: default; }
 .markdown blockquote p:last-child, .markdown li p { margin-bottom: 0; }
 .markdown ul, .markdown ol { padding-left: 28px; } .markdown li { margin: 5px 0; }
 .markdown li input { vertical-align: middle; }
-.markdown img { max-width: 100%; height: auto; border-radius: 6px; }
+.markdown img { max-width: 100%; height: auto; border-radius: 6px; cursor: pointer; }
+.markdown img:focus-visible { outline: 2px solid var(--accent); }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 30px 0; }
 .table-scroll { overflow-x: auto; margin: 20px 0; }
 .markdown table { border-collapse: collapse; width: 100%; }

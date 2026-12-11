@@ -744,7 +744,17 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
     let root = snapshot.root.display().to_string();
     let mode = snapshot.mode;
     let theme = snapshot.theme;
-    let onlink = use_callback(move |href| follow(state, href));
+    let onaction = use_callback(move |action| match action {
+        render::PreviewAction::Link(href) => follow(state, href),
+        render::PreviewAction::Image(source) => {
+            state.write().file_error = None;
+            spawn(async move {
+                if let Err(error) = crate::native::image_viewer::open(source).await {
+                    state.write().file_error = Some(format!("Open image: {error:#}"));
+                }
+            });
+        }
+    });
     let source_only = document
         .as_ref()
         .is_some_and(|doc| !workspace::is_markdown(&doc.path));
@@ -821,7 +831,7 @@ fn Shell(mut state: Signal<State>, onwindow: Option<EventHandler<WindowAction>>)
                         }
                     }
                     if let Some(doc)=&document {
-                        Reader { opened: Opened(doc.clone()), mode, query: snapshot.find_query.clone(), active: snapshot.find_index, onlink, split: snapshot.layout.split, onresize: move |_| state.write().drag=Some(layout::Boundary::Split) }
+                        Reader { opened: Opened(doc.clone()), mode, query: snapshot.find_query.clone(), active: snapshot.find_index, onaction, split: snapshot.layout.split, onresize: move |_| state.write().drag=Some(layout::Boundary::Split) }
                         footer { class: "statusbar", span { class: "readonly", "READ ONLY" } span { "{doc.lines} lines · {doc.source.len()} bytes · UTF-8" } }
                     } else {
                         div { class: "empty", h1 { "Read. Explore. Stay in flow." } p { "Choose a Markdown file from the workspace." } p { "Ctrl+1 Preview · Ctrl+2 Source · Ctrl+3 Split · Ctrl+T Theme" } }
