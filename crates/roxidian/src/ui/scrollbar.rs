@@ -14,7 +14,18 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
     let mut handle = use_signal(|| None::<NodeHandle>);
     let mut metrics = use_signal(ScrollMetrics::default);
     let mut dragging = use_signal(|| false);
+    let mut rail_handle = use_signal(|| None::<NodeHandle>);
     let measure = use_callback(move |()| {
+        // Blitz can update :hover during layout without sending pointerenter/leave.
+        if !*dragging.peek()
+            && !rail_handle.peek().as_ref().is_some_and(|rail| {
+                rail.doc()
+                    .get_node(rail.node_id())
+                    .is_some_and(|node| node.is_hovered())
+            })
+        {
+            return;
+        }
         let current = handle.peek().as_ref().and_then(ScrollMetrics::read);
         if let Some(current) = current
             && *metrics.peek() != current
@@ -91,6 +102,11 @@ pub(super) fn ScrollPane(source: bool, style: String, children: Element) -> Elem
                     onmounted: mounted, onwheel: content_wheel, onscroll: move |_| measure.call(()), {children} }
             }
             div { class: rail, aria_hidden: true,
+                onmounted: move |event| {
+                    if let Some(node) = event.downcast::<NodeHandle>() {
+                        rail_handle.set(Some(node.clone()));
+                    }
+                },
                 onpointerenter: move |_| measure.call(()),
                 onpointermove: move |_| measure.call(()),
                 onwheel: move |event| {

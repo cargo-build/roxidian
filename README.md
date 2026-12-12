@@ -80,8 +80,8 @@ Markdown fills the reader with 5vw horizontal padding. Dark mode adds SynthWave 
 folders use italic cyan labels. Their ancestor chain stays visible when the tree scrolls.
 Markdown filenames use violet; file types have embedded SVG icons. AGENTS.md and
 SKILL.md use a bold animated neon gradient. Vertical wheel steps in the reader
-build speed and brake smoothly, including over the scrollbar rail. The animation
-matches the current speed at each new target and adapts to the wheel cadence. The base
+respond with a damped spring, including over the scrollbar rail. Repeated steps
+carry the current speed and adapt to the wheel cadence. The base
 distance is 4× the native baseline, and quick steps in one direction grow up to
 twice that distance. Launch with `rox --no-wheel-boost` for smooth motion with a
 fixed step.
@@ -92,7 +92,10 @@ names use separate colours, and flag/ENV values are italic. A bounded flag catal
 recognises separate values of common tools; unknown flags keep following words as
 arguments. Other fenced languages use syntect grammars. Highlighting runs during loading.
 
-Dioxus Native uses Blitz directly, without a WebView. Current prereleases are intentional:
+Dioxus Native uses Blitz directly, without a WebView. The
+[Vello Hybrid adapter](THIRD_PARTY_NOTICES.md#vello-hybrid-adapter) caches glyphs on
+the GPU and lets the CPU prepare the next frame while the GPU finishes drawing.
+Current prereleases are intentional:
 `cargo update` selects compatible current releases under ordinary semver ranges.
 The native renderer is experimental; the regression suite covers the observed
 DOM-update/pointer hit-test failure. Use the optimized build for interactive work.

@@ -11,11 +11,11 @@ use std::{
 
 pub(crate) const WHEEL_MULTIPLIER: f64 = 4.;
 const LINE_PIXELS: f64 = 20.;
-const DEFAULT_DURATION: Duration = Duration::from_millis(200);
-const MIN_DURATION: Duration = Duration::from_millis(120);
-const MAX_DURATION: Duration = Duration::from_millis(360);
+const START_STIFFNESS: f64 = 1250.;
+const MIN_DURATION: Duration = Duration::from_millis(100);
+const MAX_DURATION: Duration = Duration::from_millis(300);
 const CONTINUOUS_GAP: Duration = Duration::from_millis(200);
-const DURATION_TO_INTERVAL_RATIO: f64 = 2.25;
+const DURATION_TO_INTERVAL_RATIO: f64 = 1.8;
 const BURST_WINDOW: Duration = Duration::from_millis(120);
 const MAX_BOOST_LEVEL: u8 = 4;
 const BOOST_PER_LEVEL: f64 = 0.25;
@@ -55,47 +55,73 @@ impl MotionSample {
 }
 
 #[derive(Clone, Copy)]
+enum Response {
+    Spring,
+    Continuous(Duration),
+}
+
+#[derive(Clone, Copy)]
 struct Motion {
     start: MotionSample,
     target: f64,
     started: Instant,
-    duration: Duration,
+    response: Response,
 }
 
 impl Motion {
-    fn new(start: MotionSample, target: f64, started: Instant, duration: Duration) -> Self {
+    fn new(mut start: MotionSample, target: f64, started: Instant, response: Response) -> Self {
         let distance = (target - start.position).abs();
-        let duration = match (distance == 0., start.velocity == 0.) {
-            (true, _) => Duration::ZERO,
-            (_, true) => duration,
-            // A shorter curve can carry a high initial speed without overshooting a nearby target.
-            _ => Duration::from_secs_f64(
-                duration
+        let response = match response {
+            Response::Spring => {
+                let limit = START_STIFFNESS.sqrt() * distance;
+                start.velocity = start.velocity.clamp(-limit, limit);
+                Response::Spring
+            }
+            // Shorten the curve near an edge to carry speed without overshoot.
+            Response::Continuous(duration) if start.velocity != 0. => {
+                let seconds = duration
                     .as_secs_f64()
-                    .min(2.5 * distance / start.velocity.abs()),
-            ),
+                    .min(2.5 * distance / start.velocity.abs());
+                Response::Continuous(Duration::from_secs_f64(seconds))
+            }
+            _ => response,
         };
         Self {
             start,
             target,
             started,
-            duration,
+            response,
         }
     }
 
-    fn remaining(self, now: Instant) -> Duration {
-        self.duration
-            .saturating_sub(now.saturating_duration_since(self.started))
+    fn spring(self, seconds: f64) -> MotionSample {
+        // Closed-form critical damping keeps the first step independent of frame rate.
+        let rate = START_STIFFNESS.sqrt();
+        let offset = self.start.position - self.target;
+        let travel = (self.start.velocity + rate * offset) * seconds;
+        let decay = (-rate * seconds).exp();
+        let remaining = (offset + travel) * decay;
+        let velocity = (self.start.velocity - rate * travel) * decay;
+        if remaining.abs() < 0.1 && velocity.abs() < 2. {
+            return MotionSample::at_rest(self.target);
+        }
+        MotionSample {
+            position: self.target + remaining,
+            velocity,
+        }
     }
 
     fn sample_at(self, now: Instant) -> MotionSample {
-        let remaining = self.remaining(now);
-        if remaining.is_zero() {
+        let elapsed = now.saturating_duration_since(self.started);
+        let Response::Continuous(duration) = self.response else {
+            return self.spring(elapsed.as_secs_f64());
+        };
+        if elapsed >= duration || self.start.position == self.target {
             return MotionSample::at_rest(self.target);
         }
-        let duration = self.duration.as_secs_f64();
-        let rest = remaining.as_secs_f64() / duration;
-        let t = 1. - rest;
+        let duration = duration.as_secs_f64();
+        let t = elapsed.as_secs_f64() / duration;
+        let rest = 1. - t;
         let distance = self.target - self.start.position;
         // Cubic Hermite interpolation with the sampled initial velocity and zero final velocity.
         MotionSample {
@@ -106,8 +132,8 @@ impl Motion {
         }
     }
 
-    fn retarget(self, target: f64, extent: f64, now: Instant, duration: Duration) -> Self {
-        Self::new(self.sample_at(now).clamped(extent), target, now, duration)
+    fn retarget(self, target: f64, extent: f64, now: Instant, response: Response) -> Self {
+        Self::new(self.sample_at(now).clamped(extent), target, now, response)
     }
 }
 
@@ -119,7 +145,7 @@ struct WheelSequence {
 }
 
 impl WheelSequence {
-    fn step(&mut self, distance: f64, now: Instant, boost_enabled: bool) -> (f64, Duration) {
+    fn step(&mut self, distance: f64, now: Instant, boost_enabled: bool) -> (f64, Response) {
         let forward = distance.is_sign_positive();
         let gap = self
             .last
@@ -130,10 +156,13 @@ impl WheelSequence {
             self.interval
                 .map_or(latest, |previous| (previous + latest) / 2)
         });
-        let duration = self.interval.map_or(DEFAULT_DURATION, |interval| {
-            interval
-                .mul_f64(DURATION_TO_INTERVAL_RATIO)
-                .clamp(MIN_DURATION, MAX_DURATION)
+        // Following repeated steps with separate springs would brake between notches.
+        let response = self.interval.map_or(Response::Spring, |interval| {
+            Response::Continuous(
+                interval
+                    .mul_f64(DURATION_TO_INTERVAL_RATIO)
+                    .clamp(MIN_DURATION, MAX_DURATION),
+            )
         });
         self.boost_level = match boost_enabled && gap.is_some_and(|gap| gap < BURST_WINDOW) {
             true => (self.boost_level + 1).min(MAX_BOOST_LEVEL),
@@ -141,7 +170,7 @@ impl WheelSequence {
         };
         (
             distance * (1. + f64::from(self.boost_level) * BOOST_PER_LEVEL),
-            duration,
+            response,
         )
     }
 }
@@ -162,13 +191,10 @@ impl PaneAnimation {
         let sample = self.motion.sample_at(now);
         let bounded = sample.clamped(extent);
         if bounded.position != sample.position || target != self.motion.target {
-            self.motion = Motion::new(bounded, target, now, self.motion.remaining(now));
+            self.motion = Motion::new(bounded, target, now, Response::Spring);
         }
-        let active = !self.motion.remaining(now).is_zero();
-        let position = match active {
-            true => bounded.position,
-            false => target,
-        };
+        let position = bounded.position;
+        let active = position != target || bounded.velocity != 0.;
         let changed = node.scroll_offset().y != position;
         if changed {
             let x = node.scroll_offset().x;
@@ -214,7 +240,7 @@ impl WheelAnimations {
         };
         let extent = f64::from(node.final_layout().scroll_height());
         let position = node.scroll_offset().y;
-        let (distance, duration) = self
+        let (distance, response) = self
             .sequences
             .borrow_mut()
             .entry(node.id)
@@ -243,8 +269,8 @@ impl WheelAnimations {
         }
 
         let motion = match previous {
-            Some(motion) => motion.retarget(target, extent, now, duration),
-            None => Motion::new(MotionSample::at_rest(position), target, now, duration),
+            Some(motion) => motion.retarget(target, extent, now, response),
+            None => Motion::new(MotionSample::at_rest(position), target, now, response),
         };
         let animation = PaneAnimation {
             pane: pane.clone(),
@@ -310,13 +336,18 @@ mod tests {
         [100, 60, 150].into_iter().for_each(|millis| {
             let started = Instant::now();
             let mut sequence = WheelSequence::default();
-            let (distance, duration) = sequence.step(80., started, false);
-            let mut motion = Motion::new(MotionSample::at_rest(0.), distance, started, duration);
+            let (distance, response) = sequence.step(80., started, false);
+            let mut motion = Motion::new(MotionSample::at_rest(0.), distance, started, response);
             (1..=12).for_each(|tick| {
                 let at = started + Duration::from_millis(tick * millis);
-                let (distance, duration) = sequence.step(80., at, false);
-                motion = motion.retarget(motion.target + distance, 2_000., at, duration);
+                let (distance, response) = sequence.step(80., at, false);
+                motion = motion.retarget(motion.target + distance, 2_000., at, response);
             });
+            let next_step = motion.sample_at(motion.started + Duration::from_millis(millis));
+            assert!(
+                motion.target - next_step.position < 40.,
+                "lag at {millis} ms"
+            );
             let (slowest, fastest) = (0..=millis)
                 .map(|ms| {
                     motion
@@ -339,13 +370,15 @@ mod tests {
     #[test]
     fn motion_accelerates_and_brakes_before_settling() {
         let started = Instant::now();
-        let motion = Motion::new(MotionSample::at_rest(0.), 80., started, DEFAULT_DURATION);
+        let motion = Motion::new(MotionSample::at_rest(0.), 80., started, Response::Spring);
         let sample = |millis| motion.sample_at(started + Duration::from_millis(millis));
         assert_eq!(sample(0).velocity, 0.);
-        let accelerating = sample(25);
-        let peak = sample(100);
-        let braking = sample(150);
+        let accelerating = sample(7);
+        let peak = sample(28);
+        let braking = sample(100);
         let tail = sample(190);
+        assert!(accelerating.position > 1.);
+        assert!((42. ..43.).contains(&sample(50).position));
         assert!(accelerating.velocity > 0. && peak.velocity > accelerating.velocity);
         assert!(
             peak.velocity > braking.velocity
@@ -355,7 +388,7 @@ mod tests {
         assert!(
             0. < accelerating.position && braking.position < tail.position && tail.position < 80.
         );
-        let stopped = sample(200);
+        let stopped = sample(300);
         assert_eq!(stopped.position, 80.);
         assert_eq!(stopped.velocity, 0.);
     }
@@ -363,10 +396,15 @@ mod tests {
     #[test]
     fn retargeting_carries_the_current_position_and_velocity() {
         let started = Instant::now();
-        let motion = Motion::new(MotionSample::at_rest(10.), 90., started, DEFAULT_DURATION);
+        let motion = Motion::new(MotionSample::at_rest(10.), 90., started, Response::Spring);
         let retargeted_at = started + Duration::from_millis(20);
         let previous = motion.sample_at(retargeted_at);
-        let next = motion.retarget(190., 300., retargeted_at, Duration::from_millis(225));
+        let next = motion.retarget(
+            190.,
+            300.,
+            retargeted_at,
+            Response::Continuous(MIN_DURATION),
+        );
         let actual = next.sample_at(retargeted_at);
         assert!((actual.position - previous.position).abs() < 1e-9);
         assert!((actual.velocity - previous.velocity).abs() < 1e-9);
@@ -374,6 +412,27 @@ mod tests {
             next.sample_at(retargeted_at + Duration::from_millis(10))
                 .velocity
                 > actual.velocity
+        );
+    }
+
+    #[test]
+    fn spring_brakes_on_reversal_and_settles_without_crossing_the_target() {
+        let started = Instant::now();
+        let forward = Motion::new(MotionSample::at_rest(100.), 180., started, Response::Spring);
+        let at = started + Duration::from_millis(25);
+        let reverse = forward.retarget(100., 500., at, Response::Spring);
+        assert_eq!(
+            reverse.sample_at(at).position,
+            forward.sample_at(at).position
+        );
+        assert!(reverse.sample_at(at + Duration::from_millis(20)).velocity < 0.);
+        (0..=300).for_each(|ms| {
+            let position = reverse.sample_at(at + Duration::from_millis(ms)).position;
+            assert!((100.0..130.0).contains(&position));
+        });
+        assert_eq!(
+            reverse.sample_at(at + Duration::from_secs(1)).position,
+            100.
         );
     }
 
@@ -407,19 +466,25 @@ mod tests {
         let started = Instant::now();
         let mut sequence = WheelSequence::default();
         [
-            (0, 80., 200_000),
-            (100, 80., 225_000),
-            (150, 80., 168_750),
-            (290, 80., 241_875),
-            (491, 80., 200_000),
-            (521, 80., 120_000),
-            (534, -80., 200_000),
-            (703, -80., 360_000),
+            (0, 80., None),
+            (100, 80., Some(180_000)),
+            (150, 80., Some(135_000)),
+            (290, 80., Some(193_500)),
+            (491, 80., None),
+            (521, 80., Some(100_000)),
+            (534, -80., None),
+            (703, -80., Some(300_000)),
         ]
         .into_iter()
         .for_each(|(millis, distance, micros)| {
-            let actual = sequence.step(distance, started + Duration::from_millis(millis), false);
-            assert_eq!(actual, (distance, Duration::from_micros(micros)));
+            let (actual, response) =
+                sequence.step(distance, started + Duration::from_millis(millis), false);
+            assert_eq!(actual, distance);
+            let duration = match response {
+                Response::Spring => None,
+                Response::Continuous(duration) => Some(duration),
+            };
+            assert_eq!(duration, micros.map(Duration::from_micros));
         });
     }
 }

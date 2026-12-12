@@ -2,8 +2,12 @@
 resolver = "3"
 members = ["crates/*"]
 
+# Keep CSS filters while reusing glyphs across frames. See THIRD_PARTY_NOTICES.md.
+[patch.crates-io]
+anyrender_vello_hybrid = { path = "vendor/anyrender_vello_hybrid" }
+
 [workspace.package]
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/cargo-build/roxidian"

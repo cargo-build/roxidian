@@ -725,6 +725,68 @@ fn pane_geometry_changes_without_changing_document_padding() {
 }
 
 #[test]
+fn wheel_moves_promptly_and_measures_the_hidden_rail_on_entry() {
+    use blitz_traits::events::BlitzWheelDelta;
+    use std::time::Duration;
+    let Harness {
+        mut doc, barrier, ..
+    } = harness();
+    let (pane, rail) = {
+        let inner = doc.inner.borrow();
+        let pane = inner
+            .query_selector(".preview")
+            .expect("selector")
+            .expect("preview");
+        let rail = inner.query_selector_all(".scrollbar-rail").expect("rails")[1];
+        (pane, rail)
+    };
+    wheel_at(&mut doc, pane, BlitzWheelDelta::Lines(0., -1.));
+    let started = barrier.wheel.started_at(pane).expect("animation");
+    assert!(barrier.wheel.advance(started + Duration::from_millis(50)));
+    let offset = barrier.read_document_scroll().preview.y;
+    assert!(
+        (40.0..44.0).contains(&offset),
+        "first 50 ms moved {offset} px"
+    );
+    doc.poll(None);
+    barrier.flush();
+    assert!(
+        doc.inner
+            .borrow()
+            .get_node(rail)
+            .expect("rail")
+            .children
+            .is_empty()
+    );
+
+    // A layout shift can put the rail under a stationary pointer without an enter event.
+    {
+        let mut inner = doc.inner.borrow_mut();
+        let point = inner
+            .get_node(rail)
+            .expect("rail")
+            .synthetic_click_event_data(Default::default())
+            .coords;
+        inner.set_hover_to(point.page_x, point.page_y);
+    }
+    assert!(barrier.wheel.advance(started + Duration::from_millis(80)));
+    doc.poll(None);
+    barrier.flush();
+    let inner = doc.inner.borrow();
+    let thumb = inner.get_node(rail).expect("rail").children[0];
+    assert!(
+        inner
+            .get_node(thumb)
+            .expect("thumb")
+            .final_layout()
+            .location
+            .y
+            > 0.
+    );
+    assert!(inner.get_node(pane).expect("pane").scroll_offset().y > offset);
+}
+
+#[test]
 fn wheel_accumulates_per_pane_and_animates_real_offsets() {
     use blitz_traits::events::BlitzWheelDelta;
     use std::time::Duration;
